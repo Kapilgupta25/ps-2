@@ -40,6 +40,8 @@ app.post("/emit", async (req, res) => {
 });
 
 io.on("connection", (socket) => {
+  socket.currentTypingRide = null;
+  socket.currentTypingSender = null;
 
   socket.on("identity", async (userId) => {
 
@@ -54,24 +56,76 @@ io.on("connection", (socket) => {
 
 // server.js — sab jagah ek hi format rakho
 
-socket.on("join-booking", (bookingId) => {
-  console.log("joining room:", `booking-${bookingId}`);
-  socket.join(`booking-${bookingId}`);  // ← prefix add karo
-});
+  socket.on("join-booking", (bookingId) => {
 
-socket.on("driver-location-update", (data) => {
-  io.to(`booking-${data.bookingId}`)   // ✅ already sahi
-    .emit("driver-location", {
+    if (socket.currentRoom) {
+      socket.leave(socket.currentRoom);
+    }
+
+    socket.currentRoom = `booking-${bookingId}`;
+    socket.join(socket.currentRoom);
+
+    console.log(`${socket.id} joined ${socket.currentRoom}`);
+  });
+
+  socket.on("driver-location-update", (data) => {
+    if (
+      !data?.bookingId ||
+      data.latitude == null ||
+      data.longitude == null
+    ) return;
+
+    io.to(`booking-${data.bookingId}`).emit("driver-location", {
       latitude: data.latitude,
       longitude: data.longitude,
-      status: "arriving"
+      status: "arriving",
     });
-});
+  });
 
-socket.on("chat-message", (msg) => {
-  console.log("chat to room:", `booking-${msg.rideId}`);
-  io.to(`booking-${msg.rideId}`).emit("chat-message", msg);  // ← prefix add karo
-});
+  socket.on("chat-message", (msg) => {
+    console.log("chat to room:", `booking-${msg.rideId}`);
+    io.to(`booking-${msg.rideId}`).emit("chat-message", msg);  // ← prefix add karo
+  });
+
+  socket.on("typing-start", ({ rideId, sender }) => {
+    if (!rideId || !sender) return;
+    socket.currentTypingRide = rideId;  
+    socket.currentTypingSender = sender;
+
+    socket.to(`booking-${rideId}`).emit("typing-start", {
+      sender,
+    });
+  });
+
+
+  socket.on("disconnect", async () => {
+
+    if (socket.currentTypingRide) {
+      socket.to(`booking-${socket.currentTypingRide}`).emit("typing-stop", {
+        sender: socket.currentTypingSender,
+      });
+    }
+
+    if (!socket.userId) return;
+
+    await User.findByIdAndUpdate(socket.userId, {
+      isOnline: false,
+      socketId: null,
+    });
+
+  });
+
+  socket.on("typing-stop", ({ rideId, sender }) => {
+    if (!rideId || !sender) return;
+
+    socket.currentTypingRide = null;
+    socket.currentTypingSender = null;
+
+    socket.to(`booking-${rideId}`).emit("typing-stop", {
+      sender,
+    });
+  });
+
 
   socket.on("update-location", async ({ latitude, longitude }) => {
 
@@ -86,24 +140,7 @@ socket.on("chat-message", (msg) => {
 
   })
  
-
-  socket.on("disconnect", async () => {
-
-    if (!socket.userId) return
-
-    await User.findByIdAndUpdate(socket.userId, {
-      isOnline: false,
-      socketId: null
-    })
-
-  })
-
 })
-
-
-
-
-
 
 server.listen(port,()=>{
     console.log("server started at",port)

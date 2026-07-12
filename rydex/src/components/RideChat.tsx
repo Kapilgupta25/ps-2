@@ -38,30 +38,110 @@ export default function RideChat({
 }: RideChatProps) {
   const [messages, setMessages]       = useState<Message[]>([]);
   const [input, setInput]             = useState("");
-  const [isTyping, setIsTyping]       = useState(false);
+  const [isOtherTyping, setIsOtherTyping]       = useState(false);
   const [showScrollBtn, setShowScrollBtn] = useState(false);
   const [showAI, setShowAI]           = useState(false);
 
+  const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isTypingRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const containerRef   = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isTyping]);
+  }, [messages, isOtherTyping]);
 
   useEffect(() => {
     axios
       .post(`/api/chat/get-all`, { rideId })
       .then(res => setMessages(res.data.messages));
-  }, []);
+  }, [rideId]);
 
   useEffect(() => {
     const socket = getSocket();
     socket.on("chat-message", (message: Message) => {
       setMessages(prev => [...prev, message]);
     });
-    return () => { socket.off("chat-message"); };
-  }, []);
+
+    socket.on("typing-start", ({ sender }) => {
+      if (sender !== currentRole) {
+        setIsOtherTyping(true);
+      }
+    });
+
+    socket.on("typing-stop", ({ sender }) => {
+      if (sender !== currentRole) {
+        setIsOtherTyping(false);
+      } 
+    });
+
+    return () => { 
+      socket.off("chat-message"); 
+      socket.off("typing-start");
+      socket.off("typing-stop");
+    };
+  }, [currentRole]);
+
+  useEffect(() => {
+    return () => {
+      const socket = getSocket();
+
+      socket.emit("typing-stop", {
+        rideId,
+        sender: currentRole,
+      });
+
+      isTypingRef.current = false;
+
+      if (typingTimeout.current) {
+        clearTimeout(typingTimeout.current);
+      }
+    };
+  }, [rideId, currentRole]);
+
+  const handleTyping = (value: string) => {
+    setInput(value);
+
+    if (value.trim() === "") {
+      const socket = getSocket();
+
+      socket.emit("typing-stop", {
+        rideId,
+        sender: currentRole,
+      });
+
+      isTypingRef.current = false;
+
+      if (typingTimeout.current) {
+        clearTimeout(typingTimeout.current);
+      }
+      return;
+    }
+    
+    const socket = getSocket();
+
+    if (!isTypingRef.current) {
+      socket.emit("typing-start", {
+        rideId,
+        sender: currentRole,
+      });
+
+      isTypingRef.current = true;
+    }
+
+    if (typingTimeout.current) {
+      clearTimeout(typingTimeout.current);
+    }
+
+    typingTimeout.current = setTimeout(() => {
+      socket.emit("typing-stop", {
+        rideId,
+        sender: currentRole,
+      });
+
+      isTypingRef.current = false;
+    }, 1000);
+  };
 
   const sendMessage = async (text: string) => {
     const socket = getSocket();
@@ -75,6 +155,17 @@ export default function RideChat({
 
     const message = res.data.message;
     socket.emit("chat-message", message);
+
+    socket.emit("typing-stop", {
+      rideId,
+      sender: currentRole,
+    });
+
+    isTypingRef.current = false;
+
+    if (typingTimeout.current) {
+      clearTimeout(typingTimeout.current);
+    }
    
     setInput("");
     setShowAI(false);
@@ -128,7 +219,19 @@ export default function RideChat({
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm font-bold text-zinc-900 leading-none">{otherName}</p>
-          <p className="text-[11px] text-emerald-500 font-semibold mt-0.5">Active now</p>
+            <motion.p
+              className="text-[11px] text-emerald-500 font-semibold mt-0.5"
+              animate={
+                  isOtherTyping
+                      ? { opacity: [0.5, 1, 0.5] }
+                      : { opacity: 1 }
+              }
+              transition={{
+                  repeat: Infinity,
+                  duration: 1.2
+              }}
+          > {isOtherTyping ? "Typing..." : "Active now"} </motion.p>
+          
         </div>
       </div>
 
@@ -226,7 +329,7 @@ export default function RideChat({
 
         {/* Typing indicator */}
         <AnimatePresence>
-          {isTyping && (
+          {isOtherTyping && (
             <motion.div
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
@@ -237,15 +340,26 @@ export default function RideChat({
                 {otherInitial}
               </div>
               <div className="bg-white border border-zinc-200 rounded-2xl rounded-bl-sm px-4 py-3 shadow-sm">
-                <div className="flex gap-1 items-center h-3">
-                  {[0, 1, 2].map(i => (
-                    <motion.span
-                      key={i}
-                      className="block w-1.5 h-1.5 bg-zinc-400 rounded-full"
-                      animate={{ y: [0, -4, 0] }}
-                      transition={{ repeat: Infinity, duration: 0.6, delay: i * 0.15, ease: "easeInOut" }}
-                    />
-                  ))}
+                <div className="flex flex-col gap-2">
+                  <span className="text-[11px] text-zinc-500 font-medium">
+                      {otherName} is typing...
+                  </span>
+
+                  <div className="flex gap-1 items-center h-3">
+                      {[0,1,2].map(i => (
+                          <motion.span
+                              key={i}
+                              className="block w-1.5 h-1.5 bg-zinc-400 rounded-full"
+                              animate={{ y:[0,-4,0] }}
+                              transition={{
+                                  repeat: Infinity,
+                                  duration:0.6,
+                                  delay:i*0.15,
+                                  ease:"easeInOut"
+                              }}
+                          />
+                        ))}
+                    </div>
                 </div>
               </div>
             </motion.div>
@@ -296,7 +410,7 @@ export default function RideChat({
                   <motion.button
                     key={s}
                     whileTap={{ scale: 0.98 }}
-                    onClick={() => { setInput(s); setShowAI(false); }}
+                    onClick={() => {  handleTyping(s); setShowAI(false); }}
                     className="text-left text-sm text-zinc-700 bg-zinc-50 hover:bg-violet-50 hover:text-violet-700 border border-zinc-100 hover:border-violet-200 px-3 py-2 rounded-xl transition-all"
                   >
                     {s}
@@ -343,7 +457,7 @@ export default function RideChat({
           <input
             type="text"
             value={input}
-            onChange={e => setInput(e.target.value)}
+            onChange={(e) => handleTyping(e.target.value)}
             onKeyDown={e => e.key === "Enter" && !e.shiftKey && sendMessage(input)}
             placeholder="Message…"
             className="flex-1 bg-transparent text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none py-1.5 min-w-0"
